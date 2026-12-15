@@ -1,5 +1,7 @@
 """Helpers: dataset download/loading, normalization, metrics, plots, checkpoints."""
 import json
+import os
+import pickle
 import random
 import urllib.request
 import zipfile
@@ -19,9 +21,14 @@ def set_seed(seed=config.SEED):
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
-    # Deterministic cuDNN kernels: same numbers on every run on the same machine.
+    # Deterministic kernels. cudnn.deterministic alone does not cover every op
+    # (e.g. some RNN and cuBLAS paths), so also ask PyTorch for deterministic
+    # algorithms. warn_only: ops with no deterministic version warn instead of
+    # failing. cuBLAS needs this workspace setting to be deterministic on CUDA.
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
+    torch.use_deterministic_algorithms(True, warn_only=True)
 
 
 def get_device():
@@ -29,6 +36,25 @@ def get_device():
 
 
 # ----------------------------------------------------------------- data
+def download(url, path):
+    """Download url to path with a progress line. Writes to a .part file first,
+    so an interrupted download never leaves a truncated file at `path`."""
+    def progress(blocks, block_size, total):
+        done = blocks * block_size / 1e6
+        size = f" / {total / 1e6:.1f}" if total > 0 else ""   # total is -1 if unknown
+        print(f"\r  {done:6.1f}{size} MB", end="", flush=True)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".part")
+    try:
+        urllib.request.urlretrieve(url, tmp, reporthook=progress)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    tmp.replace(path)
+    print()
+
+
 def download_dataset(dest=config.DATA_DIR):
     """Download and unpack UCI HAR into data/ (about 60 MB) if it is missing."""
     if (dest / "UCI HAR Dataset" / "train" / "y_train.txt").exists():
@@ -39,14 +65,7 @@ def download_dataset(dest=config.DATA_DIR):
         print(f"Downloading UCI HAR from {config.DATASET_URL}\n"
               "(the UCI server can be slow; see data/README.md for a manual download)")
 
-        def progress(blocks, block_size, total):
-            done = blocks * block_size / 1e6
-            print(f"\r  {done:6.1f} / {total / 1e6:.1f} MB", end="", flush=True)
-
-        tmp = zip_path.with_suffix(".part")
-        urllib.request.urlretrieve(config.DATASET_URL, tmp, reporthook=progress)
-        tmp.rename(zip_path)
-        print()
+        download(config.DATASET_URL, zip_path)
     # The UCI archive wraps the real "UCI HAR Dataset.zip" in an outer zip.
     outer = zipfile.ZipFile(zip_path)
     inner_name = next(n for n in outer.namelist() if n.endswith("UCI HAR Dataset.zip"))
@@ -156,24 +175,41 @@ def plot_confusion(cm, title, path):
 
 # ---------------------------------------------------------- checkpoints
 def save_checkpoint(path, model_name, model, mean, std, metrics):
-    """Save weights plus everything needed to rebuild and use the model."""
+    """Save weights plus everything needed to rebuild and use the model.
+
+    Only tensors and plain Python types (dict, list, str, float, int, bool) are
+    stored, so the file loads with torch.load(..., weights_only=True), which
+    cannot run code hidden in a downloaded checkpoint."""
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({
         "model_name": model_name,
-        "model_kwargs": config.MODELS[model_name],
+        "model_kwargs": dict(config.MODELS[model_name]),
         "state_dict": model.state_dict(),
-        "mean": mean, "std": std,
-        "classes": config.CLASSES,
-        "channels": config.CHANNELS,
-        "test_metrics": metrics,
+        "mean": torch.as_tensor(np.asarray(mean, dtype=np.float32)),
+        "std": torch.as_tensor(np.asarray(std, dtype=np.float32)),
+        "classes": list(config.CLASSES),
+        "channels": list(config.CHANNELS),
+        "test_metrics": {k: float(v) for k, v in metrics.items()},
     }, path)
 
 
 def load_checkpoint(path, device="cpu"):
-    """Rebuild a model from a checkpoint. Returns (model, checkpoint dict)."""
+    """Rebuild a model from a checkpoint. Returns (model, checkpoint dict).
+
+    Loads with weights_only=True, so only tensors and plain data are accepted.
+    ckpt["mean"] / ckpt["std"] are returned as float32 NumPy arrays."""
     from model import build_model
 
-    ckpt = torch.load(path, map_location=device, weights_only=False)
+    try:
+        ckpt = torch.load(path, map_location=device, weights_only=True)
+    except pickle.UnpicklingError as e:
+        raise RuntimeError(
+            f"{path} is in the old (v1.0) checkpoint format, which stores NumPy "
+            "arrays and cannot be loaded safely. If you trust the file, convert "
+            f"it once with:  python tools/convert_checkpoint.py {path}"
+        ) from e
+    ckpt["mean"] = ckpt["mean"].cpu().numpy()
+    ckpt["std"] = ckpt["std"].cpu().numpy()
     model = build_model(ckpt["model_name"], **ckpt["model_kwargs"])
     model.load_state_dict(ckpt["state_dict"])
     return model.to(device).eval(), ckpt

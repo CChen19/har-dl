@@ -74,13 +74,18 @@ class GRUNet(nn.Module):
         self.rnn = nn.GRU(config.N_CHANNELS, hidden, layers, batch_first=True,
                           dropout=dropout if layers > 1 else 0.0,
                           bidirectional=bidirectional)
-        d = hidden * (2 if bidirectional else 1)
-        # Concatenate the mean over time and the last step's output.
+        self.n_dirs = 2 if bidirectional else 1
+        d = hidden * self.n_dirs
+        # Concatenate the mean over time and the final hidden state of each direction.
         self.head = nn.Sequential(nn.Dropout(dropout), nn.Linear(2 * d, config.N_CLASSES))
 
     def forward(self, x):
-        out, _ = self.rnn(x)               # (B, T, d)
-        feat = torch.cat([out.mean(1), out[:, -1]], dim=1)
+        out, h_n = self.rnn(x)             # out: (B, T, d); h_n: (layers*dirs, B, hidden)
+        # Use h_n rather than out[:, -1]: in a bidirectional GRU the backward half
+        # of out[:, -1] has seen only the last time step, while its final state
+        # (h_n) has read the whole window from the end back to the start.
+        last = h_n[-self.n_dirs:].transpose(0, 1).reshape(x.size(0), -1)   # (B, d)
+        feat = torch.cat([out.mean(1), last], dim=1)
         return self.head(feat)
 
 
