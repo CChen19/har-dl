@@ -128,11 +128,11 @@ Wrote results/demo_predictions.png
 
 | Model | File | Link |
 |---|---|---|
-| 1D residual CNN (used by the demo) | `cnn.pt` (2 MB) | <https://github.com/CChen19/har-dl/releases/download/v1.0/cnn.pt> |
-| Bidirectional GRU | `gru.pt` | <https://github.com/CChen19/har-dl/releases/download/v1.0/gru.pt> |
-| MLP | `mlp.pt` | <https://github.com/CChen19/har-dl/releases/download/v1.0/mlp.pt> |
+| 1D residual CNN (used by the demo) | `cnn.pt` (2 MB) | <https://github.com/CChen19/har-dl/releases/download/v1.1/cnn.pt> |
+| Bidirectional GRU | `gru.pt` | <https://github.com/CChen19/har-dl/releases/download/v1.1/gru.pt> |
+| MLP | `mlp.pt` | <https://github.com/CChen19/har-dl/releases/download/v1.1/mlp.pt> |
 
-The same files are also committed in `checkpoints/`. Each checkpoint is a dict holding the `state_dict`, the model name and constructor arguments, and the per-channel normalization mean/std from the training set. It loads with `utils.load_checkpoint(path)` (see [PyTorch: saving and loading models](https://pytorch.org/tutorials/beginner/saving_loading_models.html)).
+The same files are also committed in `checkpoints/`. Each checkpoint is a dict holding the `state_dict`, the model name and constructor arguments, and the per-channel normalization mean/std from the training set. Everything is stored as tensors or plain Python types, so `utils.load_checkpoint(path)` loads it with `torch.load(..., weights_only=True)`, which cannot run code hidden in a downloaded file (see [PyTorch: saving and loading models](https://pytorch.org/tutorials/beginner/saving_loading_models.html)). Checkpoints from release v1.0 stored NumPy arrays; convert a trusted one with `python tools/convert_checkpoint.py checkpoints/cnn.pt`.
 
 ## Reproducibility: Hyperparameters and Training Setup
 
@@ -143,15 +143,15 @@ All values are in [`src/config.py`](src/config.py), each with a comment explaini
 | Split | official subject-wise split: 21 train / 9 test subjects; subjects 1, 11, 21 held out for validation | measures generalization to new people |
 | Input normalization | per-channel mean/std from the training windows only | no test statistics leak into training |
 | Optimizer | AdamW, lr 1e-3, weight decay 1e-4 | stable defaults for all three models |
-| LR schedule | cosine annealing over 60 epochs | smooth decay without extra tuning |
+| LR schedule | halve the LR after 3 epochs without val macro-F1 improvement (`ReduceLROnPlateau`) | early stopping ends runs after 10–25 epochs, so the LR must drop within that window |
 | Batch size | 64 | ~110 steps/epoch, fast on GPU or CPU |
 | Loss | cross-entropy, label smoothing 0.05 | sitting/standing labels are partly ambiguous |
 | Early stopping | keep the best val macro-F1 checkpoint; stop after 10 epochs without improvement | avoids overfitting the small training set |
 | MLP | 1152 → 512 → 256 → 6, BatchNorm + ReLU + dropout 0.3 | baseline that ignores time order |
 | 1D-CNN | stem conv (64) + 3 residual blocks (64, 128, 128), kernel 7, stride 2 in blocks 2–3, global average pooling, dropout 0.3 | local motion patterns; kernel 7 ≈ 0.14 s |
-| GRU | 2-layer bidirectional GRU, hidden 64, dropout 0.3; head on [mean over time, last step] | models the whole sequence |
-| SVM / LR baselines | RBF SVM C=10; logistic regression C=1; standardized 561 features | reproduces the classical approach of the dataset paper |
-| Seed | 0, with deterministic cuDNN | repeated runs on the same machine give identical numbers |
+| GRU | 2-layer bidirectional GRU, hidden 64, dropout 0.3; head on [mean over time, final hidden state of each direction] | models the whole sequence |
+| SVM / LR baselines | RBF SVM and logistic regression on standardized 561 features; C picked from a small grid by val macro-F1; trained on the same 18 subjects as the networks | reproduces the classical approach of the dataset paper, with the same data and model selection as the networks |
+| Seed | 0, with deterministic cuDNN and `torch.use_deterministic_algorithms` (warn-only) | repeated runs on the same machine should give the same numbers; ops without a deterministic version print a warning |
 
 Training stopped at the best validation epoch: MLP epoch 21, CNN epoch 10, GRU epoch 15. The full `python src/main.py all` takes about 1.5 minutes on an RTX 3060 Laptop GPU. A different GPU, CPU or library version can shift results by a few tenths of a percent.
 

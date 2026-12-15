@@ -11,7 +11,6 @@ Outputs (in results/):
 import argparse
 import csv
 import sys
-import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -24,9 +23,8 @@ import utils   # noqa: E402
 def ensure_checkpoint(path):
     """Download the released weights if the checkpoint file is not present."""
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
         print(f"Downloading pre-trained model from {config.PRETRAINED_URL}")
-        urllib.request.urlretrieve(config.PRETRAINED_URL, path)
+        utils.download(config.PRETRAINED_URL, path)   # via .part, so no truncated file
     return path
 
 

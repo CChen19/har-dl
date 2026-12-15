@@ -50,11 +50,13 @@ def random_split(data):
 
 # ----------------------------------------------------------- training
 def train_network(name, X_tr, y_tr, X_va, y_va, device, verbose=True):
-    """Train with AdamW + cosine LR, keep the weights with the best val macro-F1."""
+    """Train with AdamW, halving the LR when val macro-F1 plateaus; keep the
+    weights with the best val macro-F1."""
     utils.set_seed()
     model = build_model(name).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=config.LR, weight_decay=config.WEIGHT_DECAY)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=config.MAX_EPOCHS)
+    sched = torch.optim.lr_scheduler.ReduceLROnPlateau(
+        opt, mode="max", factor=config.LR_FACTOR, patience=config.LR_PATIENCE)
     loss_fn = nn.CrossEntropyLoss(label_smoothing=config.LABEL_SMOOTHING)
     loader = utils.make_loader(X_tr, y_tr, shuffle=True)
 
@@ -70,12 +72,13 @@ def train_network(name, X_tr, y_tr, X_va, y_va, device, verbose=True):
             loss.backward()
             opt.step()
             total += loss.item() * len(yb)
-        sched.step()
         val = utils.compute_metrics(y_va, utils.predict(model, X_va, device).argmax(1))
-        history.append({"epoch": epoch, "train_loss": total / len(y_tr),
+        lr = opt.param_groups[0]["lr"]          # LR used for this epoch
+        sched.step(val["macro_f1"])
+        history.append({"epoch": epoch, "lr": lr, "train_loss": total / len(y_tr),
                         "val_acc": val["accuracy"], "val_f1": val["macro_f1"]})
         if verbose:
-            print(f"  [{name}] epoch {epoch:2d}  loss {total / len(y_tr):.4f}  "
+            print(f"  [{name}] epoch {epoch:2d}  lr {lr:.1e}  loss {total / len(y_tr):.4f}  "
                   f"val acc {val['accuracy']:.4f}  val F1 {val['macro_f1']:.4f}")
         if val["macro_f1"] > best_f1:
             best_f1, best_state, best_epoch, bad = val["macro_f1"], copy.deepcopy(model.state_dict()), epoch, 0
@@ -112,20 +115,33 @@ def run_network(name, data, device, split="subject", save=True):
 
 
 def run_baselines(data):
-    """Classical ML on the 561 provided features, same subject-wise split."""
+    """Classical ML on the 561 provided features, same subject-wise split.
+
+    Like the networks, each baseline is trained on the 18 non-validation
+    training subjects only; the 3 validation subjects are used just to pick C
+    (by val macro-F1, the same criterion as early stopping for the networks)."""
     val = np.isin(data["s_train"], config.VAL_SUBJECTS)
-    F_tr, y_tr = data["F_train"], data["y_train"]   # val subjects used only for picking C
+    F, y = data["F_train"], data["y_train"]
+    F_tr, y_tr, F_va, y_va = F[~val], y[~val], F[val], y[val]
+    candidates = {
+        "svm": (config.SVM_C_GRID, lambda C: SVC(C=C, kernel="rbf", gamma="scale")),
+        "logreg": (config.LR_C_GRID, lambda C: LogisticRegression(C=C, max_iter=3000)),
+    }
     results = {}
-    for name, clf in {
-        "svm": SVC(C=config.SVM_C, kernel="rbf", gamma="scale"),
-        "logreg": LogisticRegression(C=config.LR_C, max_iter=3000),
-    }.items():
-        pipe = make_pipeline(StandardScaler(), clf)
-        val_acc = pipe.fit(F_tr[~val], y_tr[~val]).score(F_tr[val], y_tr[val])
-        pipe.fit(F_tr, y_tr)                         # refit on all 21 training subjects
+    for name, (grid, make_clf) in candidates.items():
+        best = None                                  # (val macro-F1, C, fitted pipeline)
+        val_f1 = {}
+        for C in grid:
+            pipe = make_pipeline(StandardScaler(), make_clf(C)).fit(F_tr, y_tr)
+            val_f1[C] = utils.compute_metrics(y_va, pipe.predict(F_va))["macro_f1"]
+            if best is None or val_f1[C] > best[0]:
+                best = (val_f1[C], C, pipe)
+        _, best_c, pipe = best
         m = utils.compute_metrics(data["y_test"], pipe.predict(data["F_test"]))
-        m["val_accuracy"] = float(val_acc)
-        print(f"[{name}] test acc {m['accuracy']:.4f}  macro-F1 {m['macro_f1']:.4f}")
+        m.update(C=best_c, best_val_f1=val_f1[best_c],
+                 val_f1_by_C={str(c): f for c, f in val_f1.items()})
+        print(f"[{name}] C={best_c:g} (val F1 {val_f1[best_c]:.4f})  "
+              f"test acc {m['accuracy']:.4f}  macro-F1 {m['macro_f1']:.4f}")
         utils.save_json(m, config.RESULTS_DIR / f"metrics_{name}.json")
         utils.plot_confusion(m["confusion_matrix"], f"{name}: acc {m['accuracy']:.3f}",
                              config.RESULTS_DIR / f"confusion_{name}.png")
