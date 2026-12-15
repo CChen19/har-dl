@@ -12,19 +12,20 @@ We compare three networks on the raw signals against classical models on the dat
 
 | Model | Input | Params | Test accuracy | Test macro-F1 |
 |---|---|---|---|---|
-| SVM (RBF), baseline | 561 features | – | 0.9549 | 0.9540 |
-| Logistic regression, baseline | 561 features | – | 0.9555 | 0.9554 |
-| MLP | raw 128×9 | 724,742 | 0.9186 | 0.9187 |
-| **1D residual CNN** | raw 128×9 | 490,054 | **0.9260** | **0.9266** |
-| Bidirectional GRU | raw 128×9 | 104,838 | 0.9223 | 0.9231 |
-| 1D residual CNN, *random split* | raw 128×9 | 490,054 | 0.9742 | 0.9760 |
+| SVM (RBF), baseline | 561 features | – | 0.9515 | 0.9504 |
+| Logistic regression, baseline | 561 features | – | 0.9454 | 0.9455 |
+| MLP | raw 128×9 | 724,742 | 0.9145 | 0.9155 |
+| **1D residual CNN** | raw 128×9 | 490,054 | **0.9284** | **0.9296** |
+| Bidirectional GRU | raw 128×9 | 104,838 | 0.9206 | 0.9212 |
+| 1D residual CNN, *random split* | raw 128×9 | 490,054 | 0.9688 | 0.9709 |
 
 These numbers come from `results/summary.md`, produced by `python src/main.py all`. Findings:
 
-- All three networks pass our 90% target on unseen subjects. The CNN does best, since it learns local motion patterns along the time axis. The MLP, which flattens the window and ignores time order, does worst.
-- The features hand-designed by domain experts still beat end-to-end learning on this small dataset (7k training windows).
-- Most errors are **sitting vs. standing** (CNN F1 0.82 / 0.85). Both postures are static and differ only by a small tilt of the phone.
-- Mixing subjects in a random split inflates CNN accuracy from 92.6% to 97.4%. A random split leaks each person's movement style into the test set, so it overstates how the model does on new users.
+- All three networks pass our 90% target on unseen subjects. The CNN does best, since it learns local motion patterns along the time axis. The MLP, which flattens the window and ignores time order, does worst. These are single-seed runs, so the 0.8-point gap between the CNN and the GRU may be within run-to-run noise.
+- The features hand-designed by domain experts still beat end-to-end learning on this small dataset (7k training windows): SVM 95.2% vs. CNN 92.8%.
+- Most errors are **sitting vs. standing**: 175 of the CNN's 211 test errors (F1 0.82 / 0.83). Both postures are static and differ only by a small tilt of the phone.
+- That one confusion accounts for the whole gap to the hand-crafted features. On sitting/standing the CNN makes 175 errors vs. the SVM's 71; on all other activities it makes fewer (36 vs. 72). The 561 features include explicit gravity-angle features, which capture the tilt.
+- Mixing subjects in a random split inflates CNN accuracy from 92.8% to 96.9%, and every remaining error is then sitting vs. standing. A random split leaks each person's movement style into the test set, so it overstates how the model does on new users.
 
 ## Repository Structure
 
@@ -48,7 +49,7 @@ These numbers come from `results/summary.md`, produced by `python src/main.py al
 
 ## Setup Instructions
 
-Tested with Python 3.12 on Linux (WSL2) with an RTX 3060 Laptop GPU. A GPU is optional: the demo runs on CPU in a few seconds, and full training on CPU takes roughly 10–15 minutes.
+Tested with Python 3.12 on Linux (WSL2) with an RTX 3060 Laptop GPU. A GPU is optional: the demo runs on CPU in a few seconds, and full training on CPU takes about 17 minutes on 2 cores.
 
 1. Clone the repository:
    ```bash
@@ -103,24 +104,24 @@ Each training run saves `checkpoints/<model>.pt` and writes `results/metrics_<mo
 `python demo/demo.py` prints one line per window and a summary:
 
 ```
-Loaded cnn (subject-wise test acc 0.9260) on cuda
+Loaded cnn (subject-wise test acc 0.9284) on cpu
 
  #  subject  true        predicted   conf
- 0       13  WALKING     WALKING     0.97
- 1       12  WALKING     WALKING     0.92
+ 0       13  WALKING     WALKING     0.99
+ 1       12  WALKING     WALKING     0.94
  ...
-15       18  SITTING     STANDING    0.50  <- wrong
+15       18  SITTING     SITTING     0.50
  ...
-19        2  SITTING     STANDING    0.90  <- wrong
+19        2  SITTING     STANDING    0.85  <- wrong
  ...
-29        9  LAYING      LAYING      0.96
+29        9  LAYING      LAYING      0.97
 
-28/30 correct on unseen test subjects
+29/30 correct on unseen test subjects
 Wrote results/demo_predictions.csv
 Wrote results/demo_predictions.png
 ```
 
-`results/demo_predictions.png` shows one window per activity with the model's prediction. The walking activities are periodic. The static postures are flat and differ only in the gravity offset, which is why the two mistakes are sitting → standing.
+`results/demo_predictions.png` shows one window per activity with the model's prediction. The walking activities are periodic. The static postures are flat and differ only in the gravity offset, which is why the one mistake is sitting → standing, and why several correct sitting windows have low confidence (0.50–0.64).
 
 ![demo output](results/demo_predictions.png)
 
@@ -153,7 +154,7 @@ All values are in [`src/config.py`](src/config.py), each with a comment explaini
 | SVM / LR baselines | RBF SVM and logistic regression on standardized 561 features; C picked from a small grid by val macro-F1; trained on the same 18 subjects as the networks | reproduces the classical approach of the dataset paper, with the same data and model selection as the networks |
 | Seed | 0, with deterministic cuDNN and `torch.use_deterministic_algorithms` (warn-only) | repeated runs on the same machine should give the same numbers; ops without a deterministic version print a warning |
 
-Training stopped at the best validation epoch: MLP epoch 21, CNN epoch 10, GRU epoch 15. The full `python src/main.py all` takes about 1.5 minutes on an RTX 3060 Laptop GPU. A different GPU, CPU or library version can shift results by a few tenths of a percent.
+Best validation epochs: MLP 10, CNN 10, GRU 18 (random-split CNN: 51). The baselines picked C = 10 (SVM) and C = 0.1 (logistic regression). The results above were produced on CPU (2 cores, about 17 minutes for `python src/main.py all`). A different GPU, CPU or library version can shift results by a few tenths of a percent.
 
 ## Acknowledgments
 
