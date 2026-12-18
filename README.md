@@ -86,6 +86,20 @@ The demo:
 
 To run the demo with another model, pass a checkpoint: `python demo/demo.py --checkpoint checkpoints/gru.pt`.
 
+### Comparing the released checkpoints on CPU
+
+Run `python src/compare.py` for the 30 bundled demo windows. Run
+`python src/compare.py --split test` for the official held-out subjects
+(the dataset downloads on first use). Both commands load the existing weights.
+
+Under `results/comparison/demo/` or `results/comparison/test/`, `summary.md`
+compares accuracy, the most frequent directed confusion and paired outcomes.
+Each pair is evaluated on identical windows. `subjects.csv` gives window counts
+and accuracy by subject. `errors.csv` lists each window missed by at least one
+model, with the true label, all three predictions and their softmax confidences.
+Use the full test split for performance claims. The demo contains five selected
+windows per activity.
+
 ### Training and evaluation
 
 ```bash
